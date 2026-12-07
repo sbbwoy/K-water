@@ -1,0 +1,13 @@
+/kwater-train/
+/kwater-local-kit/
+/kwater-baseline/assets/
+/kwater-baseline/adapter/
+/kwater-baseline/base_model/
+/kwater-baseline/wheelhouse/
+/kwater-baseline/runs/*
+!/kwater-baseline/runs/development/
+/kwater-baseline/runs/development/*
+!/kwater-baseline/runs/development/metrics.json
+*.zip
+*.safetensors
+__pycache__/

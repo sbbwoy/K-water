@@ -1,0 +1,38 @@
+{
+  "train": {
+    "images": 836,
+    "hazards": 751,
+    "code_counts": {
+      "fire_explosion": 31,
+      "thermal_weather": 1,
+      "chemical_exposure": 18,
+      "slip_trip": 247,
+      "fall_height": 181,
+      "struck_by_lifting": 58,
+      "caught_in_machine": 33,
+      "electrical_energy": 42,
+      "other": 138,
+      "confined_space": 1,
+      "drowning_inundation": 1
+    }
+  },
+  "dev": {
+    "images": 209,
+    "hazards": 191,
+    "code_counts": {
+      "slip_trip": 70,
+      "fall_height": 43,
+      "struck_by_lifting": 14,
+      "caught_in_machine": 15,
+      "other": 30,
+      "fire_explosion": 13,
+      "electrical_energy": 5,
+      "chemical_exposure": 1
+    }
+  },
+  "law_retrieval_gold_text": {
+    "cited_items": 184,
+    "retrieved_top1_hits": 168,
+    "code_prior_top1_hits": 158
+  }
+}
