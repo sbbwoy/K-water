@@ -1,0 +1,12 @@
+code,tp,fp,fn,support,precision,recall,f1,included
+fall_height,,,,43,,,,
+slip_trip,,,,70,,,,
+struck_by_lifting,,,,14,,,,
+caught_in_machine,,,,15,,,,
+other,,,,30,,,,
+electrical_energy,,,,5,,,,
+fire_explosion,,,,13,,,,
+chemical_exposure,,,,1,,,,
+confined_space,,,,0,,,,
+drowning_inundation,,,,0,,,,
+thermal_weather,,,,0,,,,

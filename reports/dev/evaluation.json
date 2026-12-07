@@ -1,0 +1,19 @@
+{
+  "mode": "gold_text_only",
+  "dev_images": 209,
+  "train_images": 836,
+  "official_llm_score": null,
+  "model_metrics": null,
+  "submission_quality": null,
+  "inference": null,
+  "gold_text_rag": {
+    "cited_gold_items": 184,
+    "matched_queries": 184,
+    "hits1": 168,
+    "hits3": 179,
+    "hit_at_1": 0.9130434782608695,
+    "hit_at_3": 0.9728260869565217
+  },
+  "model_text_rag": null,
+  "submitted_citations": null
+}

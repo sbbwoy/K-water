@@ -18,9 +18,9 @@ def write_jsonl(path, rows):
             output.write(json.dumps(row, ensure_ascii=False) + '\n')
 
 
-def parse_prediction(text):
-    s=text.strip()
-    if s.startswith('```') and s.endswith('```'):
+def parse_prediction(text, *, allow_fences=True):
+    s=text.strip() if allow_fences else text
+    if allow_fences and s.startswith('```') and s.endswith('```'):
         s=re.sub(r'^```(?:json)?\s*','',s,flags=re.I)[:-3].strip()
     def pairs(items):
         out={}
@@ -30,11 +30,21 @@ def parse_prediction(text):
         return out
     def bad_constant(x): raise ValueError(f'non-JSON constant: {x}')
     try: return json.loads(s,object_pairs_hook=pairs,parse_constant=bad_constant),None
-    except (ValueError,TypeError) as e: return None,str(e)
+    except (ValueError,TypeError,RecursionError) as e: return None,str(e)
 
 def schema_errors(obj):
     try: return validate_prediction(obj)
     except (TypeError,ValueError,KeyError) as e: return [f'malformed field type: {e}']
+
+
+def checked_attempt(text):
+    obj, error = parse_prediction(text)
+    errors = [] if error else schema_errors(obj)
+    return dict(text=text, parsed=obj, parse_error=error, schema_errors=errors)
+
+
+def accepted(attempt):
+    return not (attempt["parse_error"] or attempt["schema_errors"] or attempt.get("generation_error"))
 
 def load_rows(path):
     return [json.loads(s) for s in Path(path).read_text(encoding='utf-8').splitlines() if s.strip()]
@@ -129,7 +139,8 @@ def infer_rows(model,processor,rows,image_root,prompt,out_path,max_new_tokens=60
         image_versions.append((stat.st_size, stat.st_mtime_ns))
     configuration = dict(rows=rows, image_root=str(image_root), image_versions=image_versions,
                          prompt=prompt, model=model._run_identity,
-                         max_pixels=processor.image_processor.size, max_new_tokens=max_new_tokens)
+                         max_pixels=processor.image_processor.size, max_new_tokens=max_new_tokens,
+                         retry_token_limit=max_new_tokens + 256)
     signature = hashlib.sha256(
         json.dumps(configuration, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()
@@ -149,14 +160,18 @@ def infer_rows(model,processor,rows,image_root,prompt,out_path,max_new_tokens=60
             if i%10==0: gpu_guard()
             start=time.perf_counter()
             inputs=encode_sample(processor,row,image_root,prompt).to('cuda')
-            with torch.inference_mode():
-                ids=model.generate(**inputs,do_sample=False,max_new_tokens=max_new_tokens,use_cache=True)
-            new_ids=ids[0,inputs['input_ids'].shape[-1]:]
-            text=processor.decode(new_ids,skip_special_tokens=True,clean_up_tokenization_spaces=False)
-            obj,error=parse_prediction(text); errors=[] if error else schema_errors(obj)
-            # Keep invalid outputs and their diagnostics for submission formatting.
-            prediction={} if error or errors else obj
-            rec=dict(sample_id=row['sample_id'],prediction=prediction,text=text,parsed=obj,parse_error=error,schema_errors=errors,new_tokens=len(new_ids),seconds=time.perf_counter()-start,peak_allocated_gib=torch.cuda.max_memory_allocated()/2**30,peak_reserved_gib=torch.cuda.max_memory_reserved()/2**30)
+            attempts = []
+            for limit in (max_new_tokens, max_new_tokens + 256):
+                with torch.inference_mode():
+                    ids=model.generate(**inputs,do_sample=False,max_new_tokens=limit,use_cache=True)
+                new_ids=ids[0,inputs['input_ids'].shape[-1]:]
+                text=processor.decode(new_ids,skip_special_tokens=True,clean_up_tokenization_spaces=False)
+                attempt = checked_attempt(text)
+                attempts.append(attempt)
+                if accepted(attempt):
+                    break
+            prediction=attempt["parsed"] if accepted(attempt) else {}
+            rec=dict(sample_id=row['sample_id'],prediction=prediction,attempts=attempts,**attempt,new_tokens=len(new_ids),seconds=time.perf_counter()-start,peak_allocated_gib=torch.cuda.max_memory_allocated()/2**30,peak_reserved_gib=torch.cuda.max_memory_reserved()/2**30)
             raw.write(json.dumps(rec,ensure_ascii=False)+'\n'); raw.flush(); os.fsync(raw.fileno()); records.append(rec)
             if (i+1)%5==0 or i==0: print(f'infer {i+1}/{len(rows)} elapsed={time.perf_counter()-t0:.1f}s',flush=True)
             del ids,new_ids,inputs

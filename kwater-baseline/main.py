@@ -16,8 +16,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from risk_schema import validate_prediction  # noqa: E402
-from scripts.common import load_model, load_rows, parse_prediction, schema_errors, seed_all, write_jsonl  # noqa: E402
+from scripts.common import accepted, checked_attempt, load_model, load_rows, seed_all  # noqa: E402
 from submission import format_submission  # noqa: E402
 
 from label_schema import CODE_MAP
@@ -38,6 +37,8 @@ def osh(law):
 
 
 def convert(image_id, pred):
+    if not pred or pred.get("scene_state") not in ("hazard", "no_visible_hazard"):
+        raise ValueError("Missing or invalid prediction")
     record = {"schema_version": "1.0", "image_id": image_id, "hazards": {}}
     for h in (pred or {}).get("hazards", []):
         code = CODE_MAP.get(h.get("code"))
@@ -64,58 +65,98 @@ BATCH = int(os.environ.get("KW_BATCH", "16"))
 USER_TEXT = "이 현장사진을 평가하고 지정된 JSON 하나만 출력한다."   # same as scripts/common.encode_sample
 
 
-def infer_batched(rows, image_root):
-    """Same model, adapter, prompt, image size and greedy decoding as scripts/infer.py, 8 photos per generate call."""
-    import time
+def infer_batched(rows, image_root, audit_path, adapter):
+    """Batch greedy decoding, then retry failed images individually."""
     import torch
     from PIL import Image, ImageOps
     seed_all(42)
-    model, proc = load_model(str(ROOT / "base_model"), "sdpa", os.environ.get("KW_ADAPTER", str(ROOT / "adapter")), 384 * 32 * 32)
+    model, proc = load_model(str(ROOT / "base_model"), "sdpa", adapter, 384 * 32 * 32)
     model.eval()
     proc.tokenizer.padding_side = "left"
     prompt = (ROOT / "system_prompt.txt").read_text(encoding="utf-8")
     messages = [{"role": "system", "content": prompt},
                 {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": USER_TEXT}]}]
     prefix = proc.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    out, t0 = [], time.perf_counter()
-    for s in range(0, len(rows), BATCH):
-        chunk = rows[s:s + BATCH]
+    def generate(chunk, limit):
         pics = []
         for r in chunk:
             with Image.open(Path(image_root) / r["image"]) as im:
                 pics.append(ImageOps.exif_transpose(im).convert("RGB"))
         batch = proc(text=[prefix] * len(chunk), images=pics, padding=True, return_tensors="pt").to("cuda")
         with torch.inference_mode():
-            ids = model.generate(**batch, do_sample=False, max_new_tokens=900, use_cache=True)
+            ids = model.generate(**batch, do_sample=False, max_new_tokens=limit, use_cache=True)
         texts = proc.batch_decode(ids[:, batch["input_ids"].shape[-1]:], skip_special_tokens=True,
                                   clean_up_tokenization_spaces=False)
-        for r, text in zip(chunk, texts):
-            obj, error = parse_prediction(text)
-            errors = [] if error else schema_errors(obj)
-            out.append({"sample_id": r["sample_id"], "prediction": {} if error or errors else obj})
-        print(f"infer {s + len(chunk)}/{len(rows)} {time.perf_counter() - t0:.1f}s", flush=True)
+        return texts
+
+    return infer_with_retries(rows, generate, audit_path, (OSError, torch.cuda.OutOfMemoryError))
+
+
+def infer_with_retries(rows, generate, audit_path, recoverable=(OSError,)):
+    import time
+    out, t0 = [], time.perf_counter()
+    with audit_path.open("x", encoding="utf-8", buffering=1) as log:
+        for s in range(0, len(rows), BATCH):
+            chunk = rows[s:s + BATCH]
+            try:
+                first = [checked_attempt(t) for t in generate(chunk, 900)]
+            except recoverable as exc:
+                first = [{"text": None, "parse_error": None, "schema_errors": [],
+                          "generation_error": str(exc)} for _ in chunk]
+            for r, attempt in zip(chunk, first, strict=True):
+                attempts = [attempt]
+                if not accepted(attempt):
+                    try:
+                        attempts.append(checked_attempt(generate([r], 1156)[0]))
+                    except recoverable as exc:
+                        attempts.append({"text": None, "parse_error": None, "schema_errors": [],
+                                         "generation_error": str(exc)})
+                final = attempts[-1]
+                log.write(json.dumps(dict(sample_id=r.get("source_id", r["sample_id"]),
+                                          image_id=r["sample_id"], attempts=attempts,
+                                          success=accepted(final)), ensure_ascii=False) + "\n")
+                if accepted(final):
+                    out.append({"sample_id": r["sample_id"], "prediction": final["parsed"]})
+            print(f"infer {s + len(chunk)}/{len(rows)} {time.perf_counter() - t0:.1f}s", flush=True)
     return out
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--input-dir", type=Path, required=True)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input-dir", type=Path)
+    source.add_argument("--dev-source", type=Path)
+    ap.add_argument("--audit", type=Path)
     ap.add_argument("--output-dir", type=Path, required=True)
     a = ap.parse_args()
-    ids = [json.loads(l)["image_id"] for l in (a.input_dir / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
-    images = {p.stem: p.name for p in (a.input_dir / "images").iterdir()}
     work = Path(tempfile.mkdtemp(prefix="kw_"))
-    rows = infer_batched([{"sample_id": i, "image": f"images/{images[i]}"} for i in ids], a.input_dir)
-    valid = [r for r in rows if not validate_prediction(r.get("prediction"))]
+    audit = (a.audit or work / "attempts.jsonl").resolve()
+    if audit.is_relative_to(a.output_dir.resolve()):
+        ap.error("--audit must be outside the submission directory")
+    audit.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Inference log: {audit}", flush=True)
+    if a.dev_source:
+        from scripts.dev_data import partitions, image_id
+        from scripts.prepare_dataset import convert as training_row
+        train, dev = partitions(a.dev_source)
+        examples = [training_row(r) for r in train]
+        inputs = [dict(sample_id=image_id(r), source_id=r["sample_id"], image=r["image"]) for r in dev]
+    else:
+        examples = load_rows(ROOT / "assets" / "train.jsonl")
+        ids = [r["image_id"] for r in load_rows(a.input_dir / "manifest.jsonl")]
+        images = {p.stem: p.name for p in (a.input_dir / "images").iterdir()}
+        inputs = [dict(sample_id=i, image=f"images/{images[i]}") for i in ids]
+    adapter = os.environ.get("KW_ADAPTER") or (None if a.dev_source else str(ROOT / "adapter"))
+    valid = infer_batched(inputs, a.dev_source or a.input_dir, audit, adapter)
     final = {}
     if valid:
         out = work / "submission.jsonl"
-        format_submission(valid, load_rows(ROOT / "assets" / "laws.jsonl"), load_rows(ROOT / "assets" / "train.jsonl"), out)
+        format_submission(valid, load_rows(ROOT / "assets" / "laws.jsonl"), examples, out)
         final = {r["sample_id"]: r["prediction"] for r in load_rows(out)}
-    print(f"valid model outputs {len(valid)}/{len(rows)}", flush=True)
+    print(f"valid model outputs {len(valid)}/{len(inputs)}", flush=True)
     a.output_dir.mkdir(parents=True, exist_ok=True)
     (a.output_dir / "submission.jsonl").write_text(
-        "".join(json.dumps(convert(i, final.get(i)), ensure_ascii=False) + "\n" for i in ids), encoding="utf-8")
+        "".join(json.dumps(convert(i, pred), ensure_ascii=False) + "\n" for i, pred in final.items()), encoding="utf-8")
 
 
 if __name__ == "__main__":

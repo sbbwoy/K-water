@@ -11,3 +11,5 @@
 *.zip
 *.safetensors
 __pycache__/
+/.evaluation-deps/
+/evaluation-private/

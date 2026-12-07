@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "seed": 42,
+  "assets": [
+    {
+      "kind": "model",
+      "name": "Qwen3-VL-4B-Instruct",
+      "source": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct",
+      "revision": "ebb281ec70b05090aa6165b016eac8ec08e71b17",
+      "license": "Apache-2.0",
+      "use": "현장 사진 판정(LoRA 어댑터를 얹어 추론)"
+    },
+    {
+      "kind": "model",
+      "name": "위험 판정 LoRA 어댑터(3에폭)",
+      "source": "동봉 scripts/train.py로 학습(3에폭, LoRA r=16)",
+      "revision": "epoch-3",
+      "license": "대회 참가 목적 이용 허용",
+      "use": "상태, 위험 유형, 근거, 예방수칙, 가능성·중대성 점수 출력"
+    },
+    {
+      "kind": "data",
+      "name": "K-water 해커톤 학습 데이터",
+      "source": "참가자 공개 kwater-train.zip (train.jsonl, images/); 법령 조문은 assets/laws.jsonl",
+      "revision": "배포 데이터 1,045장 (sha256:eb7c676df7f8d937dc89cefb1955072fb0c5a19f4419309e123a51e9a7e0ca5d). 어댑터는 학습 시점 1,071장 중 1,070장으로 학습했고, 그중 출처 미확인 외부 사진 26장은 배포 데이터와 assets/train.jsonl에서 뺐습니다",
+      "license": "대회 참가 목적 이용 허용",
+      "use": "LoRA 학습과 유사 학습사례 기반 법령 가산"
+    },
+    {
+      "kind": "library",
+      "name": "transformers 4.57.1 외 4종",
+      "source": "https://pypi.org/",
+      "revision": "transformers==4.57.1, peft==0.17.1, accelerate==1.10.1, huggingface-hub==0.36.0, tokenizers==0.22.1",
+      "license": "Apache-2.0",
+      "use": "Qwen3-VL 지원 버전의 오프라인 설치(wheelhouse)"
+    }
+  ]
+}
